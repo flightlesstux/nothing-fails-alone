@@ -1,0 +1,95 @@
+{
+    "approximation": {
+        "notice": "THIS IS AN APPROXIMATION AND IS LABELLED AS ONE. AWS FIS has no action that takes the EC2 control plane away; nothing you can rent injects a real control plane outage. This file combines the closest documented FIS faults with a manual, scoped, time-boxed IAM deny that makes the control plane answer 'no' to the workload and to the humans, which is what a control plane in the blast radius feels like from where you sit.",
+        "what_it_reproduces": [
+            "The workload ASG's launch requests in the failed zone returning InsufficientInstanceCapacity, so scaling into the survivor does not happen on its own",
+            "The deploy role's EC2 capacity calls (RunInstances, CreateFleet, StartInstances, CreateCapacityReservation) failing in the targeted zone, so the runbook's 'just launch replacements' step fails",
+            "With the manual deny attached: autoscaling and cloudformation calls failing outright, so 'just push the emergency stack' fails too"
+        ],
+        "what_it_does_not_reproduce": [
+            "Elevated latency, timeouts and partial brownout: real control plane degradation is rarely a clean error response",
+            "Impact to services this file does not name: ELB, Route 53, IAM itself and the console all keep working here and might not in a real event",
+            "Read path degradation: Describe* calls keep succeeding here, so dashboards look healthier than they would",
+            "Non-capacity EC2 mutations: TerminateInstances, ELB configuration changes and other mutating calls keep succeeding under the FIS half, so the approximation denies only capacity-creating calls, not the whole control plane",
+            "Regional blast radius: a real control plane event can affect every zone's mutations at once, not one zone's capacity"
+        ]
+    },
+    "fis_template": {
+        "description": "Control plane loss, approximated: EC2 capacity APIs return InsufficientInstanceCapacity in one zone for the tagged workload ASGs and for the deploy role, for the duration. This is an approximation of control plane loss, not a simulation of it; see the approximation key of this file and the README for what it does not reproduce.",
+        "targets": {
+            "Workload-ASGs": {
+                "resourceType": "aws:ec2:autoscaling-group",
+                "resourceTags": {
+                    "AzImpairmentPower": "IceAsg"
+                },
+                "selectionMode": "ALL"
+            },
+            "Deploy-Role": {
+                "resourceType": "aws:iam:role",
+                "resourceArns": ["${DEPLOY_ROLE_ARN}"],
+                "selectionMode": "ALL"
+            }
+        },
+        "actions": {
+            "Deny-ASG-Capacity": {
+                "actionId": "aws:ec2:asg-insufficient-instance-capacity-error",
+                "parameters": {
+                    "availabilityZoneIdentifiers": "${AZ_ID}",
+                    "duration": "PT20M",
+                    "percentage": "100"
+                },
+                "targets": {
+                    "AutoScalingGroups": "Workload-ASGs"
+                }
+            },
+            "Deny-Role-Capacity-APIs": {
+                "actionId": "aws:ec2:api-insufficient-instance-capacity-error",
+                "parameters": {
+                    "availabilityZoneIdentifiers": "${AZ_ID}",
+                    "duration": "PT20M",
+                    "percentage": "100"
+                },
+                "targets": {
+                    "Roles": "Deploy-Role"
+                }
+            }
+        },
+        "stopConditions": [
+            {
+                "source": "aws:cloudwatch:alarm",
+                "value": "${STOP_ALARM_ARN}"
+            }
+        ],
+        "roleArn": "${FIS_ROLE_ARN}",
+        "tags": {
+            "Name": "nothing-fails-alone-control-plane-loss"
+        },
+        "experimentOptions": {
+            "accountTargeting": "single-account",
+            "emptyTargetResolutionMode": "fail"
+        }
+    },
+    "manual_iam_deny": {
+        "why_manual": "FIS injects InsufficientInstanceCapacity on EC2 capacity APIs and nothing else. The broader half of the approximation, autoscaling and cloudformation refusing the humans, is not an FIS action, so it is an IAM deny you attach and remove by hand. run.py prints these steps and never executes them.",
+        "policy_name": "nfa-control-plane-loss",
+        "policy_document": {
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Sid": "GameDayControlPlaneDeny",
+                    "Effect": "Deny",
+                    "Action": [
+                        "ec2:RunInstances",
+                        "autoscaling:*",
+                        "cloudformation:*"
+                    ],
+                    "Resource": "*"
+                }
+            ]
+        },
+        "scope": "Attach to the workload or deploy role under test only. Never to a human's only admin path: the role you use to remove this policy must not be the role you attach it to.",
+        "time_box": "Decide the duration before you attach it, set a timer, and remove it when the timer fires whether or not the exercise is finished. Match the FIS action duration (20 minutes) so both halves of the approximation end together.",
+        "apply_command": "aws iam put-role-policy --role-name WORKLOAD_ROLE_NAME --policy-name nfa-control-plane-loss --policy-document file://deny.json",
+        "remove_command": "aws iam delete-role-policy --role-name WORKLOAD_ROLE_NAME --policy-name nfa-control-plane-loss"
+    }
+}

@@ -4,6 +4,8 @@ Companion code for the "Nothing Fails Alone" series on [ercan.cloud](https://erc
 
 ## Blog series
 
+All four parts in reading order live at [ercan.cloud/series/nothing-fails-alone](https://ercan.cloud/series/nothing-fails-alone/).
+
 | # | Date | Title | Link |
 |---|------|-------|------|
 | 1 | 2026-06-03 | AZ Isolation Held. Your Architecture Didn't. | [ercan.cloud/nothing-fails-alone-part-1-az-isolation-held](https://ercan.cloud/nothing-fails-alone-part-1-az-isolation-held/) |

@@ -1,0 +1,201 @@
+{
+    "description": "AZ Availability: Power Interruption scenario from the AWS FIS scenario library, parameterized for lab 04. Approximates the symptoms of a full power loss in one AZ: zonal instances stopped, capacity APIs for the zone returning InsufficientInstanceCapacity, EBS volume IO paused, subnet connectivity denied, RDS failed over, ElastiCache zone power interrupted. The control plane itself stays healthy; see the README for what this does not reproduce. Placeholders are resolved by run.py: AZ_NAME is this account's zone name, AZ_ID is the physical zone.",
+    "targets": {
+        "IAM-role": {
+            "resourceType": "aws:iam:role",
+            "resourceArns": ["${WORKLOAD_ROLE_ARN}"],
+            "selectionMode": "ALL"
+        },
+        "EBS-Volumes": {
+            "resourceType": "aws:ec2:ebs-volume",
+            "resourceTags": {
+                "AzImpairmentPower": "ApiPauseVolume"
+            },
+            "selectionMode": "COUNT(1)",
+            "parameters": {
+                "availabilityZoneIdentifier": "${AZ_NAME}"
+            },
+            "filters": [
+                {
+                    "path": "Attachments.DeleteOnTermination",
+                    "values": ["false"]
+                }
+            ]
+        },
+        "EC2-Instances": {
+            "resourceType": "aws:ec2:instance",
+            "resourceTags": {
+                "AzImpairmentPower": "StopInstances"
+            },
+            "filters": [
+                {
+                    "path": "State.Name",
+                    "values": ["running"]
+                },
+                {
+                    "path": "Placement.AvailabilityZone",
+                    "values": ["${AZ_NAME}"]
+                }
+            ],
+            "selectionMode": "ALL"
+        },
+        "ASG": {
+            "resourceType": "aws:ec2:autoscaling-group",
+            "resourceTags": {
+                "AzImpairmentPower": "IceAsg"
+            },
+            "selectionMode": "ALL"
+        },
+        "ASG-EC2-Instances": {
+            "resourceType": "aws:ec2:instance",
+            "resourceTags": {
+                "AzImpairmentPower": "IceAsg"
+            },
+            "filters": [
+                {
+                    "path": "State.Name",
+                    "values": ["running"]
+                },
+                {
+                    "path": "Placement.AvailabilityZone",
+                    "values": ["${AZ_NAME}"]
+                }
+            ],
+            "selectionMode": "ALL"
+        },
+        "Subnet": {
+            "resourceType": "aws:ec2:subnet",
+            "resourceTags": {
+                "AzImpairmentPower": "DisruptSubnet"
+            },
+            "filters": [
+                {
+                    "path": "AvailabilityZone",
+                    "values": ["${AZ_NAME}"]
+                }
+            ],
+            "selectionMode": "ALL",
+            "parameters": {}
+        },
+        "RDS-Cluster": {
+            "resourceType": "aws:rds:cluster",
+            "resourceTags": {
+                "AzImpairmentPower": "DisruptRds"
+            },
+            "selectionMode": "ALL",
+            "parameters": {
+                "writerAvailabilityZoneIdentifiers": "${AZ_NAME}"
+            }
+        },
+        "ElastiCache-Cluster": {
+            "resourceType": "aws:elasticache:replicationgroup",
+            "resourceTags": {
+                "AzImpairmentPower": "DisruptElasticache"
+            },
+            "selectionMode": "ALL",
+            "parameters": {
+                "availabilityZoneIdentifier": "${AZ_NAME}"
+            }
+        }
+    },
+    "actions": {
+        "Pause-Instance-Launches": {
+            "actionId": "aws:ec2:api-insufficient-instance-capacity-error",
+            "parameters": {
+                "availabilityZoneIdentifiers": "${AZ_ID}",
+                "duration": "PT30M",
+                "percentage": "100"
+            },
+            "targets": {
+                "Roles": "IAM-role"
+            }
+        },
+        "Pause-EBS-IO": {
+            "actionId": "aws:ebs:pause-volume-io",
+            "parameters": {
+                "duration": "PT30M"
+            },
+            "targets": {
+                "Volumes": "EBS-Volumes"
+            },
+            "startAfter": [
+                "Stop-Instances",
+                "Stop-ASG-Instances"
+            ]
+        },
+        "Stop-Instances": {
+            "actionId": "aws:ec2:stop-instances",
+            "parameters": {
+                "completeIfInstancesTerminated": "true",
+                "startInstancesAfterDuration": "PT30M"
+            },
+            "targets": {
+                "Instances": "EC2-Instances"
+            }
+        },
+        "Pause-ASG-Scaling": {
+            "actionId": "aws:ec2:asg-insufficient-instance-capacity-error",
+            "parameters": {
+                "availabilityZoneIdentifiers": "${AZ_ID}",
+                "duration": "PT30M",
+                "percentage": "100"
+            },
+            "targets": {
+                "AutoScalingGroups": "ASG"
+            }
+        },
+        "Stop-ASG-Instances": {
+            "actionId": "aws:ec2:stop-instances",
+            "parameters": {
+                "completeIfInstancesTerminated": "true",
+                "startInstancesAfterDuration": "PT30M"
+            },
+            "targets": {
+                "Instances": "ASG-EC2-Instances"
+            }
+        },
+        "Pause-network-connectivity": {
+            "actionId": "aws:network:disrupt-connectivity",
+            "parameters": {
+                "duration": "PT2M",
+                "scope": "all"
+            },
+            "targets": {
+                "Subnets": "Subnet"
+            }
+        },
+        "Failover-RDS": {
+            "actionId": "aws:rds:failover-db-cluster",
+            "parameters": {},
+            "targets": {
+                "Clusters": "RDS-Cluster"
+            }
+        },
+        "Pause-ElastiCache": {
+            "actionId": "aws:elasticache:replicationgroup-interrupt-az-power",
+            "parameters": {
+                "duration": "PT30M"
+            },
+            "targets": {
+                "ReplicationGroups": "ElastiCache-Cluster"
+            }
+        }
+    },
+    "stopConditions": [
+        {
+            "source": "aws:cloudwatch:alarm",
+            "value": "${STOP_ALARM_ARN}"
+        }
+    ],
+    "roleArn": "${FIS_ROLE_ARN}",
+    "tags": {
+        "Name": "nothing-fails-alone-az-power-interruption"
+    },
+    "logConfiguration": {
+        "logSchemaVersion": 2
+    },
+    "experimentOptions": {
+        "accountTargeting": "single-account",
+        "emptyTargetResolutionMode": "skip"
+    }
+}
